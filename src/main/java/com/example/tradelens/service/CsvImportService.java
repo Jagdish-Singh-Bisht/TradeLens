@@ -1,7 +1,8 @@
 package com.example.tradelens.service;
 
 
-
+import com.example.tradelens.dto.NormalizedExecutionRow;
+import com.example.tradelens.csv.adapter.ExecutionCsvAdapter;
 import com.example.tradelens.dto.CsvImportReport;
 import com.example.tradelens.exception.InvalidCsvException;
 import com.example.tradelens.dto.ExecutionCsvRow;
@@ -18,16 +19,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
-import org.apache.commons.csv.CSVParser;
-import org.apache.commons.csv.CSVFormat;
-import org.apache.commons.csv.CSVRecord;
-
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.server.ResponseStatusException;
-
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -49,6 +42,8 @@ public class CsvImportService {
 
     private final TradeReconstructionService tradeReconstructionService;
 
+    private final List<ExecutionCsvAdapter> csvAdapters;
+
     @Transactional
     public CsvImportReport importExecutions(Long brokerAccountId,
                                  MultipartFile file,
@@ -68,53 +63,52 @@ public class CsvImportService {
         int totalRows = 0;
         int skippedRows = 0;
 
-        try (
-                BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(
-                                file.getInputStream(),
-                                StandardCharsets.UTF_8
-                        )
-                );
+        try {
+            ExecutionCsvAdapter selectedAdapter = null;
 
-                CSVParser parser = CSVFormat.DEFAULT
-                        .builder()
-                        .setHeader()
-                        .setSkipHeaderRecord(true)
-                        .get()
-                        .parse(reader);
-        ) {
-            //            List<ExecutionCsvRow> rows = new ArrayList<>();
-            for (CSVRecord record : parser) {
+            for (ExecutionCsvAdapter adapter : csvAdapters) {
+                if (adapter.supports(file)) {
+                    selectedAdapter = adapter;
+                    break;
+                }
+            }
+
+            if (selectedAdapter == null) {
+                throw new InvalidCsvException(
+                        "Unsupported CSV format",
+                        null
+                );
+            }
+
+            List<NormalizedExecutionRow> rows = selectedAdapter.parse(file);
+
+            for (NormalizedExecutionRow normalizedRow : rows) {
 
                 totalRows++;
 
-                long rowNumber = record.getRecordNumber() + 1;
+                long rowNumber = totalRows + 1;
 
                 try {
-
                     ExecutionCsvRow row = new ExecutionCsvRow(
-                            record.get("order_id").trim(),
-                            record.get("symbol").trim(),
-                            record.get("exchange").trim(),
-                            record.get("side").trim(),
-                            new BigDecimal(record.get("quantity").trim()),
-                            new BigDecimal(record.get("price").trim()),
-                            LocalDateTime.parse(record.get("executed_at").trim())
+                            normalizedRow.orderId(),
+                            normalizedRow.symbol(),
+                            normalizedRow.exchange(),
+                            normalizedRow.side(),
+                            new BigDecimal(normalizedRow.quantity()),
+                            new BigDecimal(normalizedRow.price()),
+                            LocalDateTime.parse(normalizedRow.executedAt())
                     );
 
                     if (row.orderId().isBlank()
                             || row.symbol().isBlank()
                             || row.exchange().isBlank()) {
-
                         throw new IllegalArgumentException(
                                 "Order ID, symbol and exchange are required"
                         );
-
                     }
 
                     if (row.quantity().signum() <= 0
                             || row.price().signum() <= 0) {
-
                         throw new IllegalArgumentException(
                                 "Quantity and price must be greater than zero"
                         );
@@ -122,7 +116,8 @@ public class CsvImportService {
 
                     ExecutionSide side = ExecutionSide.valueOf(row.side());
 
-                    Instrument instrument = instrumentRepository.findBySymbolAndExchange(
+                    Instrument instrument = instrumentRepository
+                            .findBySymbolAndExchange(
                                     row.symbol(),
                                     row.exchange()
                             )
@@ -139,7 +134,6 @@ public class CsvImportService {
                                     row.orderId()
                             )
                             .isPresent()) {
-
                         skippedRows++;
                         continue;
                     }
@@ -163,6 +157,8 @@ public class CsvImportService {
                 }
             }
 
+        } catch (InvalidCsvException e) {
+            throw e;
         } catch (Exception e) {
             throw new InvalidCsvException(
                     "Failed to read CSV file: " + e.getMessage(), e
