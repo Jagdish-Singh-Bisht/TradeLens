@@ -15,7 +15,7 @@ import com.example.tradelens.repository.UserRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.transaction.annotation.Transactional;
-
+import org.springframework.web.server.ResponseStatusException;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -107,6 +107,45 @@ class DecisionServiceTest {
                 savedTrade.getDecision().getTarget()
         );
 
+        // Capture the original decision ID
+        Long originalDecisionId = savedTrade.getDecision().getId();
+
+// Create updated decision data
+        Decision updatedDecision = new Decision();
+        updatedDecision.setStrategy("REVERSAL");
+        updatedDecision.setPlannedEntry(new BigDecimal("1410"));
+        updatedDecision.setTarget(new BigDecimal("1500"));
+        updatedDecision.setStopLoss(new BigDecimal("1390"));
+        updatedDecision.setConfidence(9);
+        updatedDecision.setEntryReason("Updated entry reason");
+        updatedDecision.setExitReason("Updated exit reason");
+
+        // Update the existing decision
+        decisionService.createDecision(
+                trade.getId(),
+                "testuser",
+                updatedDecision
+        );
+
+        // Fetch the trade again
+        Trade updatedTrade = tradeRepository.findById(trade.getId())
+                .orElseThrow();
+
+        assertNotNull(updatedTrade.getDecision());
+
+        // Verify the same decision record was updated
+        assertEquals(
+                originalDecisionId,
+                updatedTrade.getDecision().getId()
+        );
+
+        // Verify the new values
+        assertEquals("REVERSAL", updatedTrade.getDecision().getStrategy());
+        assertEquals(
+                new BigDecimal("1500"),
+                updatedTrade.getDecision().getTarget()
+        );
+
     }
 
     @Test
@@ -121,7 +160,7 @@ class DecisionServiceTest {
         decision.setConfidence(8);
 
         assertThrows(
-                IllegalArgumentException.class,
+                ResponseStatusException.class,
                 () -> decisionService.createDecision(999999L, "testuser", decision)
         );
     }

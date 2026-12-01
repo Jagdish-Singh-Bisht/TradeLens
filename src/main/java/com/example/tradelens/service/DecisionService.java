@@ -7,6 +7,7 @@ import com.example.tradelens.repository.DecisionRepository;
 import com.example.tradelens.repository.TradeRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 
@@ -23,6 +24,7 @@ public class DecisionService {
         this.tradeRepository = tradeRepository;
     }
 
+    @Transactional
     public void createDecision(Long tradeId,
                                String username,
                                Decision decision) {
