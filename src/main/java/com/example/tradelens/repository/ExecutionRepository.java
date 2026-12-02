@@ -25,4 +25,9 @@ public interface ExecutionRepository extends JpaRepository<Execution, Long>{
             Sort sort
     );
 
+    boolean existsByBrokerAccountAndBrokerTradeId(
+            BrokerAccount brokerAccount,
+            String brokerTradeId
+    );
+
 }

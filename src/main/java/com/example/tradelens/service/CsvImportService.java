@@ -59,6 +59,7 @@ public class CsvImportService {
         List<CsvImportReport.RowError> errors = new ArrayList<>();
         List<ValidatedRow> validRows = new ArrayList<>();
         Set<String> seenOrderIds = new HashSet<>();
+        Set<String> seenTradeIds = new HashSet<>();
 
         int totalRows = 0;
         int skippedRows = 0;
@@ -128,23 +129,43 @@ public class CsvImportService {
                                             + row.exchange()
                             ));
 
-                    if (executionRepository
-                            .findByBrokerAccountAndOrderId(
-                                    brokerAccount,
-                                    row.orderId()
-                            )
-                            .isPresent()) {
-                        skippedRows++;
-                        continue;
-                    }
+                    String brokerTradeId = normalizedRow.brokerTradeId();
 
-                    if (!seenOrderIds.add(row.orderId())) {
-                        skippedRows++;
-                        continue;
+                    if(brokerTradeId != null && !brokerTradeId.isBlank()) {
+
+                        if(executionRepository.existsByBrokerAccountAndBrokerTradeId(
+                                brokerAccount,
+                                brokerTradeId
+                        )) {
+                            skippedRows++;
+                            continue;
+                        }
+
+                        if(!seenTradeIds.add(brokerTradeId)) {
+                            skippedRows++;
+                            continue;
+                        }
+
+                    } else {
+
+                        if(executionRepository
+                                .findByBrokerAccountAndOrderId(
+                                        brokerAccount,
+                                        row.orderId()
+                                )
+                                .isPresent()) {
+                            skippedRows++;
+                            continue;
+                        }
+
+                        if(!seenOrderIds.add(row.orderId())) {
+                            skippedRows++;
+                            continue;
+                        }
                     }
 
                     validRows.add(new ValidatedRow(
-                            rowNumber, row, instrument, side
+                            rowNumber, row, instrument, side, normalizedRow.brokerTradeId()
                     ));
 
                 } catch (Exception e) {
@@ -175,6 +196,7 @@ public class CsvImportService {
             execution.setBrokerAccount(brokerAccount);
             execution.setInstrument(validated.instrument());
             execution.setOrderId(row.orderId());
+            execution.setBrokerTradeId(validated.brokerTradeId());
             execution.setSide(validated.side());
             execution.setQuantity(row.quantity());
             execution.setPrice(row.price());
@@ -207,7 +229,8 @@ public class CsvImportService {
             long rowNumber,
             ExecutionCsvRow row,
             Instrument instrument,
-            ExecutionSide side
+            ExecutionSide side,
+            String brokerTradeId
     ) { }
 
 }

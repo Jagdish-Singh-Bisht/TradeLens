@@ -21,8 +21,8 @@ import java.time.LocalDateTime;
         name = "executions",
         uniqueConstraints = {
                 @UniqueConstraint(
-                        name = "uk_execution_account_order",
-                        columnNames = { "broker_account_id", "order_id" }
+                        name = "uk_execution_account_trade",
+                        columnNames = { "broker_account_id", "broker_trade_id" }
                 )
         }
 )
@@ -44,6 +44,9 @@ public class Execution {
 
     @Column(name = "order_id", nullable = false)
     private String orderId;
+
+    @Column(name = "broker_trade_id")
+    private String brokerTradeId;
 
     @Enumerated(EnumType.STRING)
     private ExecutionSide side;
