@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.Comparator;
 
 
 @Service
@@ -186,7 +187,15 @@ public class CsvImportService {
             );
         }
 
+        Set<Long> affectedInstrumentIds = new HashSet<>();
+
         int importedRows = 0;
+
+        validRows.sort(
+                Comparator.comparing(
+                        validated -> validated.row().executedAt()
+                )
+        );
 
         for (ValidatedRow validated : validRows) {
 
@@ -207,12 +216,20 @@ public class CsvImportService {
                     validated.instrument().getId()
             );
 
-            Execution savedExecution = executionRepository.save(execution);
+            executionRepository.save(execution);
 
-            tradeReconstructionService.processExecution(savedExecution);
+            affectedInstrumentIds.add(validated.instrument().getId());
 
             importedRows++;
 
+        }
+
+        for(Long instrumentId : affectedInstrumentIds) {
+
+            tradeReconstructionService.rebuildTradesAndOpenPositions(
+                    brokerAccount,
+                    instrumentId
+            );
         }
 
         return new CsvImportReport(

@@ -1,6 +1,7 @@
 package com.example.tradelens.service;
 
 
+import com.example.tradelens.entity.Execution;
 import com.example.tradelens.entity.BrokerAccount;
 import com.example.tradelens.entity.Instrument;
 import com.example.tradelens.entity.Trade;
@@ -11,23 +12,31 @@ import com.example.tradelens.repository.BrokerAccountRepository;
 import com.example.tradelens.repository.InstrumentRepository;
 import com.example.tradelens.repository.TradeRepository;
 import com.example.tradelens.repository.ExecutionRepository;
+import com.example.tradelens.dto.CsvImportReport;
 
 import org.junit.jupiter.api.Test;
+
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 //import org.springframework.transaction.annotation.Transactional;
+
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.eq;
 //import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
+import java.math.BigDecimal;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+
 
 
 @SpringBootTest
@@ -64,8 +73,6 @@ public class CsvImportServiceTest {
         user.setUsername(username);
         user.setEmail(username + "@test.com");
         user.setPassword("test123");
-
-        user = userRepository.save(user);
 
         user = userRepository.save(user);
 
@@ -153,14 +160,18 @@ public class CsvImportServiceTest {
 
         final BrokerAccount savedBrokerAccount = brokerAccount;
 
-        instrumentRepository.findBySymbolAndExchange("RELIANCE", "NSE")
+        Long brokerAccountId = savedBrokerAccount.getId();
+
+        Instrument instrument = instrumentRepository.findBySymbolAndExchange("RELIANCE", "NSE")
                 .orElseGet(() -> {
-                    Instrument instrument = new Instrument();
-                    instrument.setSymbol("RELIANCE");
-                    instrument.setExchange("NSE");
-                    instrument.setType(InstrumentType.EQUITY);
-                    return instrumentRepository.save(instrument);
+                    Instrument newInstrument = new Instrument();
+                    newInstrument.setSymbol("RELIANCE");
+                    newInstrument.setExchange("NSE");
+                    newInstrument.setType(InstrumentType.EQUITY);
+                    return instrumentRepository.save(newInstrument);
                 });
+
+        Long instrumentId = instrument.getId();
 
         String csv = """
                 order_id,symbol,exchange,side,quantity,price,executed_at
@@ -178,10 +189,14 @@ public class CsvImportServiceTest {
         );
 
         doThrow(new IllegalArgumentException("Simulated reconstruction failed"))
+                .doCallRealMethod()
                 .when(tradeReconstructionService)
-                .processExecution(argThat(execution ->
-                        "ROLLBACK-FAIL-001".equals(execution.getOrderId())
-                ));
+                .rebuildTradesAndOpenPositions(
+                        argThat(account ->
+                                account.getId().equals(brokerAccountId)
+                        ),
+                        eq(instrumentId)
+                );
 
 //        assertEquals(
 //                false,
@@ -237,9 +252,9 @@ public class CsvImportServiceTest {
         );
 
         String recoverySellCsv = """
-    order_id,symbol,exchange,side,quantity,price,executed_at
-    RECOVERY-SELL-001,RELIANCE,NSE,SELL,7,1450.00,2026-09-24T10:00:00
-    """;
+                order_id,symbol,exchange,side,quantity,price,executed_at
+                RECOVERY-SELL-001,RELIANCE,NSE,SELL,7,1450.00,2026-09-24T10:00:00
+                """;
 
         MockMultipartFile recoverySellFile = new MockMultipartFile(
                 "file",
@@ -264,6 +279,208 @@ public class CsvImportServiceTest {
                 1,
                 tradeRepository.findByBrokerAccount(savedBrokerAccount).size(),
                 "The recovery SELL should create exactly one trade"
+        );
+
+    }
+
+    @Test
+    void shouldProcessExecutionsInChronologicalOrder() {
+
+        String username = "chronological-test-" + UUID.randomUUID();
+
+        User user = new User();
+        user.setUsername(username);
+        user.setEmail(username + "@test.com");
+        user.setPassword("test123");
+
+        user = userRepository.save(user);
+
+        BrokerAccount brokerAccount = new BrokerAccount();
+        brokerAccount.setBrokerName("Test Broker");
+        brokerAccount.setAccountName("Chronological Test Account");
+        brokerAccount.setUser(user);
+
+        brokerAccount = brokerAccountRepository.save(brokerAccount);
+
+        Instrument instrument = instrumentRepository
+                .findBySymbolAndExchange("RELIANCE", "NSE")
+                .orElseGet(() -> {
+                    Instrument newInstrument = new Instrument();
+                    newInstrument.setSymbol("RELIANCE");
+                    newInstrument.setExchange("NSE");
+                    newInstrument.setType(InstrumentType.EQUITY);
+                    return instrumentRepository.save(newInstrument);
+                });
+
+        String csv = """
+                order_id,symbol,exchange,side,quantity,price,executed_at
+                CHRONO-BUY-001,RELIANCE,NSE,BUY,40,100.00,2026-12-01T09:15:00
+                CHRONO-SELL-001,RELIANCE,NSE,SELL,40,110.00,2026-12-01T10:30:00
+                CHRONO-BUY-002,RELIANCE,NSE,BUY,30,105.00,2026-12-01T09:20:00
+                """;
+
+        MockMultipartFile file = new MockMultipartFile(
+                "file",
+                "chronological-test.csv",
+                "text/csv",
+                csv.getBytes(StandardCharsets.UTF_8)
+        );
+
+       CsvImportReport report = csvImportService.importExecutions(
+                brokerAccount.getId(),
+                file,
+                username
+        );
+
+       assertEquals(3, report.importedRows());
+       assertEquals(0, report.rejectedRows());
+
+       Long brokerAccountId = brokerAccount.getId();
+
+        verify(tradeReconstructionService, times(1))
+                .rebuildTradesAndOpenPositions(
+                        argThat(account -> account.getId().equals(brokerAccountId)
+                        ),
+                        eq(instrument.getId())
+                );
+
+        List<Trade> reconstructedTrades = tradeRepository
+                .findByBrokerAccount(brokerAccount);
+
+        assertEquals(1, reconstructedTrades.size());
+
+        Trade reconstructedTrade = reconstructedTrades.get(0);
+
+        assertEquals(
+                0,
+                new BigDecimal("40").compareTo(reconstructedTrade.getQuantity())
+        );
+
+        assertEquals(
+                0,
+                new BigDecimal("100").compareTo(reconstructedTrade.getEntryPrice())
+        );
+
+        assertEquals(
+                0,
+                new BigDecimal("110").compareTo(reconstructedTrade.getExitPrice())
+        );
+
+        assertEquals(
+                0,
+                new BigDecimal("400").compareTo(reconstructedTrade.getProfitLoss())
+        );
+
+    }
+
+    @Test
+    void shouldReconstructTradesWhenOlderExecutionIsImportedLater() {
+
+        String username = "late-import-test-" + UUID.randomUUID();
+
+        User user = new User();
+        user.setUsername(username);
+        user.setEmail(username + "@test.com");
+        user.setPassword("test123");
+        user = userRepository.save(user);
+
+        BrokerAccount brokerAccount = new BrokerAccount();
+        brokerAccount.setBrokerName("Test Broker");
+        brokerAccount.setAccountName("Late Import Test Account");
+        brokerAccount.setUser(user);
+        brokerAccount = brokerAccountRepository.save(brokerAccount);
+
+        instrumentRepository.findBySymbolAndExchange("RELIANCE", "NSE")
+                .orElseGet(() -> {
+                    Instrument instrument = new Instrument();
+                    instrument.setSymbol("RELIANCE");
+                    instrument.setExchange("NSE");
+                    instrument.setType(InstrumentType.EQUITY);
+                    return instrumentRepository.save(instrument);
+                });
+
+        String initialCsv = """
+                order_id,symbol,exchange,side,quantity,price,executed_at
+                LATE-BUY-001,RELIANCE,NSE,BUY,100,100.00,2026-12-01T09:00:00
+                LATE-SELL-001,RELIANCE,NSE,SELL,100,110.00,2026-12-01T10:00:00
+                """;
+
+        MockMultipartFile initialFile = new MockMultipartFile(
+                "file",
+                "initial-trades.csv",
+                "text/csv",
+                initialCsv.getBytes(StandardCharsets.UTF_8)
+        );
+
+        CsvImportReport initialReport = csvImportService.importExecutions(
+                brokerAccount.getId(),
+                initialFile,
+                username
+        );
+
+        assertEquals(2, initialReport.importedRows());
+        assertEquals(0, initialReport.rejectedRows());
+
+        List<Trade> initialTrades = tradeRepository
+                .findByBrokerAccount(brokerAccount);
+
+        assertEquals(
+                0,
+                new BigDecimal("1000").compareTo(
+                        initialTrades.get(0).getProfitLoss()
+                )
+        );
+
+        Long originalTradeId = initialTrades.get(0).getId();
+
+        String lateCsv = """
+                order_id,symbol,exchange,side,quantity,price,executed_at
+                LATE-BUY-002,RELIANCE,NSE,BUY,50,90.00,2026-12-01T08:30:00
+                """;
+
+        MockMultipartFile lateFile = new MockMultipartFile(
+                "file",
+                "late-historical-trade.csv",
+                "text/csv",
+                lateCsv.getBytes(StandardCharsets.UTF_8)
+        );
+
+        CsvImportReport lateReport = csvImportService.importExecutions(
+                brokerAccount.getId(),
+                lateFile,
+                username
+        );
+
+        assertEquals(1, lateReport.importedRows());
+        assertEquals(0, lateReport.rejectedRows());
+
+        List<Trade> tradesAfterLateImport = tradeRepository
+                .findByBrokerAccount(brokerAccount);
+
+        assertEquals(1, tradesAfterLateImport.size());
+
+        Trade updatedTrade = tradesAfterLateImport.get(0);
+
+        assertEquals(originalTradeId, updatedTrade.getId());
+
+        assertEquals(
+                0,
+                new BigDecimal("100").compareTo(updatedTrade.getQuantity())
+        );
+
+        assertEquals(
+                0,
+                new BigDecimal("95").compareTo(updatedTrade.getEntryPrice())
+        );
+
+        assertEquals(
+                0,
+                new BigDecimal("110").compareTo(updatedTrade.getExitPrice())
+        );
+
+        assertEquals(
+                0,
+                new BigDecimal("1500").compareTo(updatedTrade.getProfitLoss())
         );
 
     }

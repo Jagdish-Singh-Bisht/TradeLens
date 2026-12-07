@@ -13,6 +13,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Queue;
 import java.util.HashMap;
@@ -21,6 +22,7 @@ import java.util.Set;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.ArrayList;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
@@ -143,6 +145,7 @@ public class TradeReconstructionService  {
 
             trade.setInstrument(execution.getInstrument());
             trade.setBrokerAccount(execution.getBrokerAccount());
+            trade.setClosingExecution(execution);
             trade.setQuantity(totalMatchedQuantity);
             trade.setEntryPrice(averageEntryPrice);
             trade.setExitPrice(execution.getPrice());
@@ -239,6 +242,184 @@ public class TradeReconstructionService  {
 
     }
 
+    @Transactional
+    public void rebuildTradesAndOpenPositions(BrokerAccount brokerAccount, Long instrumentId) {
+
+        PositionKey key = new PositionKey(
+                brokerAccount.getId(),
+                instrumentId
+        );
+
+        List<Execution> executions = executionRepository
+                .findByBrokerAccountAndInstrument_Id(
+                        brokerAccount,
+                        instrumentId,
+                        Sort.by(
+                                Sort.Order.asc("executedAt"),
+                                Sort.Order.asc("id")
+                        )
+                );
+
+        Queue<OpenPosition> openPositions = new LinkedList<>();
+
+        List<ReconstructedTrade> reconstructedTrades = new ArrayList<>();
+
+        for(Execution execution : executions) {
+
+            if(execution.getSide() == ExecutionSide.BUY) {
+                openPositions.add(new OpenPosition(execution));
+            }
+
+            else if (execution.getSide() == ExecutionSide.SELL) {
+
+                BigDecimal remainingSellQuantity = execution.getQuantity();
+                BigDecimal totalMatchedQuantity = BigDecimal.ZERO;
+                BigDecimal totalEntryValue = BigDecimal.ZERO;
+                BigDecimal totalProfitLoss = BigDecimal.ZERO;
+                LocalDateTime entryTime = null;
+
+                while(remainingSellQuantity.compareTo(BigDecimal.ZERO) > 0
+                    && !openPositions.isEmpty()) {
+
+                    OpenPosition position = openPositions.peek();
+
+                    BigDecimal matchedQuantity = remainingSellQuantity.min(
+                            position.getRemainingQuantity()
+                    );
+
+                    if(entryTime == null) {
+                        entryTime = position.getExecution().getExecutedAt();
+                    }
+
+                    BigDecimal entryValue = matchedQuantity.multiply(
+                            position.getExecution().getPrice()
+                    );
+
+                    BigDecimal profitLoss = matchedQuantity.multiply(
+                            execution.getPrice().subtract(
+                                    position.getExecution().getPrice()
+                            )
+                    );
+
+                    totalMatchedQuantity = totalMatchedQuantity.add(matchedQuantity);
+                    totalEntryValue = totalEntryValue.add(entryValue);
+                    totalProfitLoss = totalProfitLoss.add(profitLoss);
+
+                    remainingSellQuantity = remainingSellQuantity.subtract(matchedQuantity);
+
+                    position.consume(matchedQuantity);
+
+                    if(position.getRemainingQuantity().compareTo(BigDecimal.ZERO) == 0) {
+                        openPositions.poll();
+                    }
+
+                }
+
+                if(remainingSellQuantity.compareTo(BigDecimal.ZERO) > 0) {
+                    throw new IllegalStateException(
+                            "Insufficient BUY quantity for SELL execution ID: " + execution.getId()
+                    );
+                }
+
+                BigDecimal averageEntryPrice = totalEntryValue.divide(
+                        totalMatchedQuantity,
+                        2,
+                        RoundingMode.HALF_UP
+                );
+
+                reconstructedTrades.add(new ReconstructedTrade(
+                        execution,
+                        totalMatchedQuantity,
+                        averageEntryPrice,
+                        execution.getPrice(),
+                        entryTime,
+                        execution.getExecutedAt(),
+                        totalProfitLoss
+                ));
+
+            }
+        }
+
+        List<Trade> existingTrades = tradeRepository
+                .findByBrokerAccountAndInstrument_Id(
+                        brokerAccount,
+                        instrumentId
+                );
+
+        Map<Long, Trade> existingTradesByClosingExecution = new HashMap<>();
+
+        for(Trade trade : existingTrades) {
+
+            if(trade.getClosingExecution() == null) {
+                throw new IllegalStateException(
+                        "Existing trade " + trade.getId() + " has no closing execution linked"
+                );
+            }
+
+            Long closingExecutionId = trade.getClosingExecution().getId();
+
+            Trade previous = existingTradesByClosingExecution.put(
+                    closingExecutionId,
+                    trade
+            );
+
+            if(previous != null) {
+                throw new IllegalStateException(
+                        "Multiple trades linked to closing execution " + closingExecutionId
+                );
+            }
+
+        }
+
+        for(ReconstructedTrade reconstructedTrade : reconstructedTrades) {
+
+            Long closingExecutionId = reconstructedTrade
+                    .closingExecution().getId();
+
+            Trade trade = existingTradesByClosingExecution
+                    .remove(closingExecutionId);
+
+            if(trade == null) {
+                trade = new Trade();
+                trade.setBrokerAccount(brokerAccount);
+                trade.setInstrument(
+                        reconstructedTrade.closingExecution().getInstrument()
+                );
+                trade.setClosingExecution(
+                        reconstructedTrade.closingExecution()
+                );
+            }
+
+            trade.setQuantity(reconstructedTrade.quantity());
+            trade.setEntryPrice(reconstructedTrade.entryPrice());
+            trade.setExitPrice(reconstructedTrade.exitPrice());
+            trade.setEntryTime(reconstructedTrade.entryTime());
+            trade.setExitTime(reconstructedTrade.exitTime());
+            trade.setProfitLoss(reconstructedTrade.profitLoss());
+
+            tradeRepository.save(trade);
+
+        }
+
+        if(!existingTradesByClosingExecution.isEmpty()) {
+            throw new IllegalStateException(
+                    "Some existing trades could not be matched during replay."
+                            + "Unmatched trade IDs: "
+                            + existingTradesByClosingExecution.values()
+                            .stream()
+                            .map(Trade::getId)
+                            .toList()
+            );
+        }
+
+        invalidatePositionsOnRollback(key);
+
+        this.openPositions.put(key, openPositions);
+
+        initializedPositions.add(key);
+
+    }
+
     public void ensurePositionsInitialized(BrokerAccount brokerAccount, Long instrumentId) {
 
         PositionKey key = new PositionKey(
@@ -294,6 +475,16 @@ public class TradeReconstructionService  {
         );
 
     }
+
+    private record ReconstructedTrade(
+            Execution closingExecution,
+            BigDecimal quantity,
+            BigDecimal entryPrice,
+            BigDecimal exitPrice,
+            LocalDateTime entryTime,
+            LocalDateTime exitTime,
+            BigDecimal profitLoss
+    ) {}
 
 
 }

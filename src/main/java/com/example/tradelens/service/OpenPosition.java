@@ -24,4 +24,15 @@ public class OpenPosition {
                 .subtract(quantity);
     }
 
+    public void consume(BigDecimal quantity) {
+
+        if(quantity.compareTo(remainingQuantity) > 0) {
+            throw new IllegalArgumentException(
+                    "Cannot consume more than the remaining quantity"
+            );
+        }
+
+        remainingQuantity = remainingQuantity.subtract(quantity);
+    }
+
 }

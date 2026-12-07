@@ -8,6 +8,8 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.OneToOne;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.FetchType;
 
 import lombok.AllArgsConstructor;
 import lombok.Getter;
@@ -50,5 +52,9 @@ public class Trade {
 
     @OneToOne
     private Decision decision;
+
+    @OneToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "closing_execution_id", unique = true)
+    private Execution closingExecution;
 
 }

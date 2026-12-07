@@ -38,5 +38,9 @@ public interface TradeRepository extends JpaRepository<Trade, Long> {
             LocalDateTime endDateExclusive
     );
 
+    List<Trade> findByBrokerAccountAndInstrument_Id(
+            BrokerAccount brokerAccount,
+            Long instrumentId
+    );
 
 }
