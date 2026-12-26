@@ -166,6 +166,7 @@ function Trades({ onSelectTrade, role }) {
                 }
             )
 
+
             const responseText = await response.text()
 
             if (!response.ok) {
@@ -174,10 +175,29 @@ function Trades({ onSelectTrade, role }) {
                 )
             }
 
-            setMessage('CSV imported successfully.')
+            const report = JSON.parse(responseText)
+
             setFile(null)
 
+            // Reload first: loadTrades() clears the error message
             await loadTrades()
+
+            const summary =
+                `Imported: ${report.importedRows}, ` +
+                `Skipped (duplicates): ${report.skippedRows}, ` +
+                `Failed: ${report.rejectedRows}`
+
+            if (report.rejectedRows > 0) {
+                const details = report.errors
+                    .slice(0, 5)
+                    .map((item) => `Row ${item.rowNumber}: ${item.reason}`)
+                    .join('\n')
+
+                setError(`${summary}\n${details}`)
+            } else {
+                setMessage(summary)
+            }
+
         } catch (err) {
             setError(err.message || 'Unable to import CSV.')
         } finally {

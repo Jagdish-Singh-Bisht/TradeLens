@@ -116,7 +116,9 @@ public class CsvImportService {
                         );
                     }
 
-                    ExecutionSide side = ExecutionSide.valueOf(row.side());
+                    ExecutionSide side = ExecutionSide.valueOf(
+                            row.side().toUpperCase(java.util.Locale.ROOT)
+                    );
 
                     Instrument instrument = instrumentRepository
                             .findBySymbolAndExchange(
